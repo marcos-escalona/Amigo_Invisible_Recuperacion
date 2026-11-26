@@ -28,7 +28,7 @@ export interface EstadoAdmin extends EstadoPublico {
 })
 export class SorteoService {
   private readonly http = inject(HttpClient);
-  private readonly apiUrl = 'https://amigo-invisible-recuperacion.onrender.com'; //http://localhost:3000/api
+  private readonly apiUrl = 'https://amigo-invisible-recuperacion.onrender.com/api'; //http://localhost:3000/api
 
   obtenerEstadoPublico(): Observable<EstadoPublico> {
     return this.http.get<EstadoPublico>(`${this.apiUrl}/estado`);
