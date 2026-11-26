@@ -1,0 +1,180 @@
+<main class="page-wrapper">
+  <section class="card admin-card">
+    <div class="top-bar">
+      <div class="header-badge">Panel de Administrador</div>
+      @if (autenticado()) {
+        <button type="button" class="btn-link" (click)="cerrarSesion()">Cerrar sesión</button>
+      }
+    </div>
+
+    @if (!autenticado()) {
+      <h1>Acceso restringido</h1>
+      <p class="subtitle">
+        Introduce la contraseña configurada en el servidor para gestionar los participantes y el correo de destino.
+      </p>
+
+      @if (error()) {
+        <div class="alert alert-error">{{ error() }}</div>
+      }
+
+      <form (ngSubmit)="iniciarSesion()" class="stack">
+        <div>
+          <label for="admin-password">Contraseña de administrador</label>
+          <input
+            id="admin-password"
+            name="adminPassword"
+            type="password"
+            [(ngModel)]="passwordInput"
+            placeholder="Introduce la contraseña..."
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <button type="submit" class="btn btn-primary btn-full" [disabled]="cargando()">
+          {{ cargando() ? 'Verificando...' : 'Entrar al panel' }}
+        </button>
+      </form>
+    } @else {
+      <h1>Gestión del Sorteo</h1>
+      <p class="subtitle">
+        Configura los N participantes y el correo donde se enviará el resultado por descarte.
+      </p>
+
+      @if (error()) {
+        <div class="alert alert-error">{{ error() }}</div>
+      }
+      @if (mensajeOk()) {
+        <div class="alert alert-success">{{ mensajeOk() }}</div>
+      }
+
+      @if (estado(); as est) {
+        <div class="progress-panel">
+          <div class="progress-header">
+            <span class="progress-title">Progreso en tiempo real</span>
+            <button type="button" class="btn-link" (click)="cargarPanel(false)">Actualizar</button>
+          </div>
+
+          <div class="progress-stats">
+            @if (est.totalParticipantes < 2) {
+              <span>Añade al menos 2 participantes para iniciar.</span>
+            } @else {
+              <strong>{{ est.respuestasRecibidas }} de {{ est.respuestasEsperadas }}</strong>
+              <span> respuestas recibidas ({{ est.totalParticipantes }} participantes)</span>
+            }
+          </div>
+
+          @if (est.totalParticipantes >= 2) {
+            <div class="progress-track">
+              <div class="progress-fill" [style.width.%]="porcentajeProgreso()"></div>
+            </div>
+          }
+
+          @if (est.completado) {
+            <div class="alert alert-info progress-done">
+              ¡Sorteo completado! El archivo <code>resultado_amigo_invisible.txt</code> se ha enviado a
+              <strong>{{ est.correoDestino || 'correo no configurado' }}</strong>.
+            </div>
+          } @else {
+            <p class="anon-note">
+              Por anonimato, nunca se muestran los nombres ya elegidos.
+            </p>
+          }
+        </div>
+      }
+
+      <div class="section-block">
+        <h2>1. Participantes ({{ participantes().length }})</h2>
+        <form (ngSubmit)="agregarParticipante()" class="add-row">
+          <input
+            type="text"
+            name="nuevoNombre"
+            [(ngModel)]="nuevoNombre"
+            placeholder="Nombre del participante..."
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-accent">Añadir</button>
+        </form>
+
+        @if (participantes().length === 0) {
+          <p class="empty-list">Todavía no hay participantes en la lista.</p>
+        } @else {
+          <ul class="participant-list">
+            @for (nombre of participantes(); track nombre; let i = $index) {
+              <li class="participant-item">
+                <span>{{ nombre }}</span>
+                <button
+                  type="button"
+                  class="remove-btn"
+                  (click)="eliminarParticipante(i)"
+                  [attr.aria-label]="'Eliminar a ' + nombre"
+                  title="Eliminar"
+                >
+                  ×
+                </button>
+              </li>
+            }
+          </ul>
+        }
+      </div>
+
+      <div class="section-block">
+        <h2>2. Correo de destino</h2>
+        <label for="correo-destino">Email donde enviar <code>resultado_amigo_invisible.txt</code></label>
+        <input
+          id="correo-destino"
+          name="correoDestino"
+          type="email"
+          [(ngModel)]="correoDestino"
+          placeholder="ejemplo@correo.com"
+        />
+      </div>
+
+      <div class="actions-stack">
+        <button
+          type="button"
+          class="btn btn-primary btn-full"
+          [disabled]="guardando()"
+          (click)="guardarConfiguracion()"
+        >
+          {{ guardando() ? 'Guardando...' : 'Guardar configuración' }}
+        </button>
+
+        @if (!confirmarReinicio()) {
+          <button
+            type="button"
+            class="btn btn-secondary btn-full"
+            (click)="solicitarReinicio()"
+          >
+            Reiniciar sorteo
+          </button>
+        } @else {
+          <div class="confirm-reset-box">
+            <p>¿Seguro que quieres borrar todas las respuestas recibidas?</p>
+            <div class="confirm-reset-actions">
+              <button
+                type="button"
+                class="btn btn-danger"
+                [disabled]="reiniciando()"
+                (click)="ejecutarReinicio()"
+              >
+                {{ reiniciando() ? 'Reiniciando...' : 'Sí, reiniciar' }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary"
+                [disabled]="reiniciando()"
+                (click)="cancelarReinicio()"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        }
+      </div>
+    }
+
+    <div class="footer-link">
+      <a routerLink="/">← Volver a la vista pública</a>
+    </div>
+  </section>
+</main>

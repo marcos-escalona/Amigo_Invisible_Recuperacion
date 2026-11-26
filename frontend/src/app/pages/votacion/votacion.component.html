@@ -1,0 +1,92 @@
+<main class="page-wrapper">
+  <section class="card">
+    <div class="header-badge">Rescate Amigo Invisible</div>
+    <h1>¿A quién le regalas?</h1>
+    <p class="subtitle">
+      Alguien ha olvidado su amigo invisible. Selecciona de forma
+      <strong>100% anónima</strong> a quién le haces el regalo para descubrir por descarte quién falta.
+    </p>
+
+    @if (cargando()) {
+      <div class="estado-box">
+        <p>Cargando sorteo...</p>
+      </div>
+    } @else if (error() && !estado()) {
+      <div class="alert alert-error">{{ error() }}</div>
+      <button type="button" class="btn btn-secondary btn-full" (click)="cargarEstado()">
+        Reintentar
+      </button>
+    } @else if (estado(); as est) {
+      @if (est.totalParticipantes < 2) {
+        <div class="alert alert-info">
+          El administrador aún está configurando la lista de participantes. Vuelve en unos minutos.
+        </div>
+      } @else if (yaVoto()) {
+        <div class="alert alert-success">
+          <strong>¡Gracias por participar!</strong>
+          <p class="confirm-text">
+            {{ mensajeExito() || 'Tu respuesta ya ha sido registrada de forma 100% anónima en este dispositivo.' }}
+          </p>
+        </div>
+        @if (est.completado) {
+          <div class="alert alert-info">
+            ¡El sorteo ya se ha completado! El resultado por descarte ha sido enviado al administrador.
+          </div>
+        } @else {
+          <p class="progreso-nota">
+            Progreso actual: {{ est.respuestasRecibidas }} de {{ est.respuestasEsperadas }} respuestas recibidas.
+          </p>
+        }
+      } @else if (est.completado) {
+        <div class="alert alert-info">
+          <strong>¡Sorteo completado!</strong>
+          <p class="confirm-text">
+            Ya se han recibido las {{ est.respuestasEsperadas }} respuestas necesarias y el resultado se ha enviado por correo al administrador.
+          </p>
+        </div>
+      } @else {
+        @if (error()) {
+          <div class="alert alert-error">{{ error() }}</div>
+        }
+
+        <form (ngSubmit)="confirmarVoto()" class="voto-form">
+          <div class="form-group">
+            <label for="destinatario">Persona a la que le regalas:</label>
+            <select
+              id="destinatario"
+              name="destinatario"
+              [(ngModel)]="destinatarioSeleccionado"
+              [disabled]="enviando()"
+              required
+            >
+              <option value="" disabled>-- Selecciona un nombre --</option>
+              @for (nombre of est.participantes; track nombre) {
+                <option [value]="nombre">{{ nombre }}</option>
+              }
+            </select>
+          </div>
+
+          <p class="privacy-note">
+            No se guarda quién eres ni se muestra tu elección a los demás participantes.
+          </p>
+
+          <button
+            type="submit"
+            class="btn btn-primary btn-full"
+            [disabled]="enviando() || !destinatarioSeleccionado"
+          >
+            {{ enviando() ? 'Registrando...' : 'Confirmar mi respuesta' }}
+          </button>
+        </form>
+
+        <p class="progreso-nota">
+          Respuestas recibidas: {{ est.respuestasRecibidas }} de {{ est.respuestasEsperadas }}
+        </p>
+      }
+    }
+
+    <div class="footer-link">
+      <a routerLink="/admin">Panel de administrador</a>
+    </div>
+  </section>
+</main>
