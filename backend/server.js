@@ -1,7 +1,8 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const admin = require('firebase-admin');
+const { initializeApp, cert } = require('firebase-admin/app');
+const { getFirestore } = require('firebase-admin/firestore');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -16,11 +17,17 @@ if (!process.env.FIREBASE_SERVICE_ACCOUNT) {
 }
 
 const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
-admin.initializeApp({
-  credential: admin.credential.cert(serviceAccount)
+
+// Asegurar que los saltos de línea de la clave privada se interpreten bien en Render
+if (serviceAccount.private_key) {
+  serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
+}
+
+initializeApp({
+  credential: cert(serviceAccount)
 });
 
-const firestore = admin.firestore();
+const firestore = getFirestore();
 const sorteoDocRef = firestore.collection('sorteo').doc('actual');
 
 const DEFAULT_DB = {
