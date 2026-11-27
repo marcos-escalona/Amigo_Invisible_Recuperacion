@@ -16,7 +16,13 @@ if (!process.env.FIREBASE_SERVICE_ACCOUNT) {
   process.exit(1);
 }
 
-const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+let serviceAccount;
+try {
+  serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+} catch (err) {
+  console.error('ERROR CRÍTICO: FIREBASE_SERVICE_ACCOUNT no es un JSON válido:', err.message);
+  process.exit(1);
+}
 
 // Asegurar que los saltos de línea de la clave privada se interpreten bien en Render
 if (serviceAccount.private_key) {
@@ -178,19 +184,6 @@ app.get('/api/estado', async (req, res) => {
 app.post('/api/votar', async (req, res) => {
   try {
     const { destinatario } = req.body || {};
-    const db = await readDb();
-
-    if (db.participantes.length < 2) {
-      return res.status(400).json({
-        error: 'El sorteo aún no está listo. Debe haber al menos 2 participantes configurados.'
-      });
-    }
-
-    if (db.completado) {
-      return res.status(409).json({
-        error: 'El sorteo ya se ha completado y no admite más respuestas.'
-      });
-    }
 
     if (typeof destinatario !== 'string' || !destinatario.trim()) {
       return res.status(400).json({ error: 'Debes seleccionar a una persona de la lista.' });
@@ -198,46 +191,87 @@ app.post('/api/votar', async (req, res) => {
 
     const nombreElegido = destinatario.trim();
 
-    if (!db.participantes.includes(nombreElegido)) {
-      return res.status(400).json({ error: 'La persona seleccionada no pertenece al sorteo.' });
-    }
+    const resultadoTx = await firestore.runTransaction(async (tx) => {
+      const doc = await tx.get(sorteoDocRef);
+      const parsed = doc.exists ? doc.data() || {} : { ...DEFAULT_DB };
+      const db = {
+        participantes: Array.isArray(parsed.participantes) ? parsed.participantes : [],
+        correoDestino: typeof parsed.correoDestino === 'string' ? parsed.correoDestino : '',
+        asignados: Array.isArray(parsed.asignados) ? parsed.asignados : [],
+        completado: Boolean(parsed.completado),
+        sorteoId: typeof parsed.sorteoId === 'string' ? parsed.sorteoId : 'sorteo-inicial'
+      };
 
-    if (db.asignados.includes(nombreElegido)) {
-      return res.status(409).json({
-        error: 'Esa persona ya ha sido registrada por otro participante. Revisa tu selección o avisa al administrador.'
-      });
-    }
+      if (db.participantes.length < 2) {
+        throw {
+          status: 400,
+          message: 'El sorteo aún no está listo. Debe haber al menos 2 participantes configurados.'
+        };
+      }
 
-    db.asignados.push(nombreElegido);
+      if (db.completado) {
+        throw {
+          status: 409,
+          message: 'El sorteo ya se ha completado y no admite más respuestas.'
+        };
+      }
 
-    const respuestasEsperadas = db.participantes.length - 1;
+      if (!db.participantes.includes(nombreElegido)) {
+        throw {
+          status: 400,
+          message: 'La persona seleccionada no pertenece al sorteo.'
+        };
+      }
+
+      if (db.asignados.includes(nombreElegido)) {
+        throw {
+          status: 409,
+          message:
+            'Esa persona ya ha sido registrada por otro participante. Revisa tu selección o avisa al administrador.'
+        };
+      }
+
+      db.asignados.push(nombreElegido);
+
+      const respuestasEsperadas = db.participantes.length - 1;
+      let debeEnviarCorreo = false;
+      let txtContent = '';
+
+      if (db.asignados.length >= respuestasEsperadas) {
+        db.completado = true;
+        const descartado = db.participantes.find((p) => !db.asignados.includes(p));
+        txtContent = generarTextoResultado(db.asignados, descartado);
+        debeEnviarCorreo = true;
+      }
+
+      tx.set(sorteoDocRef, db);
+      return { db, debeEnviarCorreo, txtContent };
+    });
+
     let emailStatus = null;
-
-    if (db.asignados.length >= respuestasEsperadas) {
-      db.completado = true;
-      const descartado = db.participantes.find((p) => !db.asignados.includes(p));
-      const txtContent = generarTextoResultado(db.asignados, descartado);
-
-      await writeDb(db);
-
+    if (resultadoTx.debeEnviarCorreo) {
       try {
-        emailStatus = await enviarCorreoBrevo(db.correoDestino, txtContent);
+        emailStatus = await enviarCorreoBrevo(
+          resultadoTx.db.correoDestino,
+          resultadoTx.txtContent
+        );
       } catch (err) {
         console.error('Error enviando correo con Brevo:', err);
         emailStatus = { sent: false, reason: err.message };
       }
-    } else {
-      await writeDb(db);
     }
 
     res.json({
       ok: true,
       mensaje: '¡Tu respuesta ha sido registrada de forma 100% anónima!',
-      completado: db.completado,
-      sorteoId: db.sorteoId,
+      completado: resultadoTx.db.completado,
+      sorteoId: resultadoTx.db.sorteoId,
       emailEnviado: emailStatus ? emailStatus.sent : undefined
     });
   } catch (err) {
+    if (err && err.status && err.message) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error('Error en /api/votar:', err);
     res.status(500).json({ error: 'Error interno al guardar el voto.' });
   }
