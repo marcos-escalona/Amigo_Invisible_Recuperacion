@@ -1,15 +1,27 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const fs = require('fs');
-const path = require('path');
+const admin = require('firebase-admin');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DB_PATH = path.join(__dirname, 'db.json');
 
 app.use(cors());
 app.use(express.json());
+
+// Inicializar Firebase Admin con la variable de entorno FIREBASE_SERVICE_ACCOUNT
+if (!process.env.FIREBASE_SERVICE_ACCOUNT) {
+  console.error('ERROR CRÍTICO: Falta la variable de entorno FIREBASE_SERVICE_ACCOUNT');
+  process.exit(1);
+}
+
+const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount)
+});
+
+const firestore = admin.firestore();
+const sorteoDocRef = firestore.collection('sorteo').doc('actual');
 
 const DEFAULT_DB = {
   participantes: [],
@@ -19,14 +31,14 @@ const DEFAULT_DB = {
   sorteoId: 'sorteo-inicial'
 };
 
-function readDb() {
+async function readDb() {
   try {
-    if (!fs.existsSync(DB_PATH)) {
-      fs.writeFileSync(DB_PATH, JSON.stringify(DEFAULT_DB, null, 2), 'utf-8');
+    const doc = await sorteoDocRef.get();
+    if (!doc.exists) {
+      await sorteoDocRef.set(DEFAULT_DB);
       return { ...DEFAULT_DB };
     }
-    const raw = fs.readFileSync(DB_PATH, 'utf-8');
-    const parsed = JSON.parse(raw);
+    const parsed = doc.data() || {};
     return {
       participantes: Array.isArray(parsed.participantes) ? parsed.participantes : [],
       correoDestino: typeof parsed.correoDestino === 'string' ? parsed.correoDestino : '',
@@ -35,13 +47,13 @@ function readDb() {
       sorteoId: typeof parsed.sorteoId === 'string' ? parsed.sorteoId : 'sorteo-inicial'
     };
   } catch (err) {
-    console.error('Error leyendo db.json:', err);
-    return { ...DEFAULT_DB };
+    console.error('Error leyendo Firestore:', err);
+    throw err;
   }
 }
 
-function writeDb(data) {
-  fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2), 'utf-8');
+async function writeDb(data) {
+  await sorteoDocRef.set(data);
 }
 
 function generarTextoResultado(asignados, descartado) {
@@ -71,12 +83,12 @@ async function enviarCorreoBrevo(correoDestino, txtContent) {
   const senderEmail = process.env.BREVO_SENDER_EMAIL;
 
   if (!apiKey || !senderEmail) {
-    console.warn('Faltan BREVO_API_KEY o BREVO_SENDER_EMAIL en .env. No se pudo enviar el correo.');
-    return { sent: false, reason: 'Credenciales de Brevo no configuradas en .env' };
+    console.warn('Faltan BREVO_API_KEY o BREVO_SENDER_EMAIL en las variables de entorno. No se pudo enviar el correo.');
+    return { sent: false, reason: 'Credenciales de Brevo no configuradas' };
   }
 
   if (!correoDestino) {
-    console.warn('No hay correoDestino configurado en db.json. No se pudo enviar el correo.');
+    console.warn('No hay correoDestino configurado en la base de datos. No se pudo enviar el correo.');
     return { sent: false, reason: 'Correo de destino no configurado' };
   }
 
@@ -137,82 +149,91 @@ function requireAdmin(req, res, next) {
 
 // --- RUTAS PÚBLICAS ---
 
-app.get('/api/estado', (req, res) => {
-  const db = readDb();
-  const totalParticipantes = db.participantes.length;
-  const respuestasEsperadas = totalParticipantes > 1 ? totalParticipantes - 1 : 0;
+app.get('/api/estado', async (req, res) => {
+  try {
+    const db = await readDb();
+    const totalParticipantes = db.participantes.length;
+    const respuestasEsperadas = totalParticipantes > 1 ? totalParticipantes - 1 : 0;
 
-  res.json({
-    participantes: db.participantes,
-    totalParticipantes,
-    respuestasEsperadas,
-    respuestasRecibidas: db.asignados.length,
-    completado: db.completado,
-    sorteoId: db.sorteoId
-  });
+    res.json({
+      participantes: db.participantes,
+      totalParticipantes,
+      respuestasEsperadas,
+      respuestasRecibidas: db.asignados.length,
+      completado: db.completado,
+      sorteoId: db.sorteoId
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Error conectando con la base de datos.' });
+  }
 });
 
 app.post('/api/votar', async (req, res) => {
-  const { destinatario } = req.body || {};
-  const db = readDb();
+  try {
+    const { destinatario } = req.body || {};
+    const db = await readDb();
 
-  if (db.participantes.length < 2) {
-    return res.status(400).json({
-      error: 'El sorteo aún no está listo. Debe haber al menos 2 participantes configurados.'
-    });
-  }
-
-  if (db.completado) {
-    return res.status(409).json({
-      error: 'El sorteo ya se ha completado y no admite más respuestas.'
-    });
-  }
-
-  if (typeof destinatario !== 'string' || !destinatario.trim()) {
-    return res.status(400).json({ error: 'Debes seleccionar a una persona de la lista.' });
-  }
-
-  const nombreElegido = destinatario.trim();
-
-  if (!db.participantes.includes(nombreElegido)) {
-    return res.status(400).json({ error: 'La persona seleccionada no pertenece al sorteo.' });
-  }
-
-  if (db.asignados.includes(nombreElegido)) {
-    return res.status(409).json({
-      error: 'Esa persona ya ha sido registrada por otro participante. Revisa tu selección o avisa al administrador.'
-    });
-  }
-
-  db.asignados.push(nombreElegido);
-
-  const respuestasEsperadas = db.participantes.length - 1;
-  let emailStatus = null;
-
-  if (db.asignados.length >= respuestasEsperadas) {
-    db.completado = true;
-    const descartado = db.participantes.find((p) => !db.asignados.includes(p));
-    const txtContent = generarTextoResultado(db.asignados, descartado);
-
-    writeDb(db);
-
-    try {
-      emailStatus = await enviarCorreoBrevo(db.correoDestino, txtContent);
-    } catch (err) {
-      console.error('Error enviando correo con Brevo:', err);
-      emailStatus = { sent: false, reason: err.message };
+    if (db.participantes.length < 2) {
+      return res.status(400).json({
+        error: 'El sorteo aún no está listo. Debe haber al menos 2 participantes configurados.'
+      });
     }
-  } else {
-    writeDb(db);
-  }
 
-  res.json({
-    ok: true,
-    mensaje: '¡Tu respuesta ha sido registrada de forma 100% anónima!',
-    completado: db.completado,
-    sorteoId: db.sorteoId,
-    emailEnviado: emailStatus ? emailStatus.sent : undefined
-  });
+    if (db.completado) {
+      return res.status(409).json({
+        error: 'El sorteo ya se ha completado y no admite más respuestas.'
+      });
+    }
+
+    if (typeof destinatario !== 'string' || !destinatario.trim()) {
+      return res.status(400).json({ error: 'Debes seleccionar a una persona de la lista.' });
+    }
+
+    const nombreElegido = destinatario.trim();
+
+    if (!db.participantes.includes(nombreElegido)) {
+      return res.status(400).json({ error: 'La persona seleccionada no pertenece al sorteo.' });
+    }
+
+    if (db.asignados.includes(nombreElegido)) {
+      return res.status(409).json({
+        error: 'Esa persona ya ha sido registrada por otro participante. Revisa tu selección o avisa al administrador.'
+      });
+    }
+
+    db.asignados.push(nombreElegido);
+
+    const respuestasEsperadas = db.participantes.length - 1;
+    let emailStatus = null;
+
+    if (db.asignados.length >= respuestasEsperadas) {
+      db.completado = true;
+      const descartado = db.participantes.find((p) => !db.asignados.includes(p));
+      const txtContent = generarTextoResultado(db.asignados, descartado);
+
+      await writeDb(db);
+
+      try {
+        emailStatus = await enviarCorreoBrevo(db.correoDestino, txtContent);
+      } catch (err) {
+        console.error('Error enviando correo con Brevo:', err);
+        emailStatus = { sent: false, reason: err.message };
+      }
+    } else {
+      await writeDb(db);
+    }
+
+    res.json({
+      ok: true,
+      mensaje: '¡Tu respuesta ha sido registrada de forma 100% anónima!',
+      completado: db.completado,
+      sorteoId: db.sorteoId,
+      emailEnviado: emailStatus ? emailStatus.sent : undefined
+    });
+  } catch (err) {
+    console.error('Error en /api/votar:', err);
+    res.status(500).json({ error: 'Error interno al guardar el voto.' });
+  }
 });
 
 // --- RUTAS DE ADMINISTRADOR ---
@@ -229,96 +250,110 @@ app.post('/api/admin/login', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/admin/estado', requireAdmin, (req, res) => {
-  const db = readDb();
-  const totalParticipantes = db.participantes.length;
-  const respuestasEsperadas = totalParticipantes > 1 ? totalParticipantes - 1 : 0;
+app.get('/api/admin/estado', requireAdmin, async (req, res) => {
+  try {
+    const db = await readDb();
+    const totalParticipantes = db.participantes.length;
+    const respuestasEsperadas = totalParticipantes > 1 ? totalParticipantes - 1 : 0;
 
-  res.json({
-    participantes: db.participantes,
-    correoDestino: db.correoDestino,
-    totalParticipantes,
-    respuestasEsperadas,
-    respuestasRecibidas: db.asignados.length,
-    completado: db.completado,
-    sorteoId: db.sorteoId
-  });
+    res.json({
+      participantes: db.participantes,
+      correoDestino: db.correoDestino,
+      totalParticipantes,
+      respuestasEsperadas,
+      respuestasRecibidas: db.asignados.length,
+      completado: db.completado,
+      sorteoId: db.sorteoId
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Error leyendo el estado del sorteo.' });
+  }
 });
 
-app.put('/api/admin/config', requireAdmin, (req, res) => {
-  const { participantes, correoDestino } = req.body || {};
-  const db = readDb();
+app.put('/api/admin/config', requireAdmin, async (req, res) => {
+  try {
+    const { participantes, correoDestino } = req.body || {};
+    const db = await readDb();
 
-  if (!Array.isArray(participantes)) {
-    return res.status(400).json({ error: 'La lista de participantes debe ser un array.' });
-  }
-
-  const limpios = [];
-  const vistos = new Set();
-  for (const item of participantes) {
-    if (typeof item !== 'string') continue;
-    const nombre = item.trim();
-    if (!nombre) continue;
-    const clave = nombre.toLowerCase();
-    if (!vistos.has(clave)) {
-      vistos.add(clave);
-      limpios.push(nombre);
+    if (!Array.isArray(participantes)) {
+      return res.status(400).json({ error: 'La lista de participantes debe ser un array.' });
     }
-  }
 
-  if (db.asignados.length > 0) {
-    const faltaAlgunAsignado = db.asignados.some((a) => !limpios.includes(a));
-    if (faltaAlgunAsignado) {
-      return res.status(400).json({
-        error: 'Hay respuestas en curso y no puedes eliminar participantes ya registrados. Reinicia el sorteo primero si necesitas cambiar nombres existentes.'
-      });
+    const limpios = [];
+    const vistos = new Set();
+    for (const item of participantes) {
+      if (typeof item !== 'string') continue;
+      const nombre = item.trim();
+      if (!nombre) continue;
+      const clave = nombre.toLowerCase();
+      if (!vistos.has(clave)) {
+        vistos.add(clave);
+        limpios.push(nombre);
+      }
     }
-  }
 
-  const correoLimpio = typeof correoDestino === 'string' ? correoDestino.trim() : '';
-  if (correoLimpio && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
-    return res.status(400).json({ error: 'El correo electrónico de destino no tiene un formato válido.' });
-  }
+    if (db.asignados.length > 0) {
+      const faltaAlgunAsignado = db.asignados.some((a) => !limpios.includes(a));
+      if (faltaAlgunAsignado) {
+        return res.status(400).json({
+          error: 'Hay respuestas en curso y no puedes eliminar participantes ya registrados. Reinicia el sorteo primero si necesitas cambiar nombres existentes.'
+        });
+      }
+    }
 
-  db.participantes = limpios;
-  db.correoDestino = correoLimpio;
-  if (db.participantes.length < 2) {
+    const correoLimpio = typeof correoDestino === 'string' ? correoDestino.trim() : '';
+    if (correoLimpio && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
+      return res.status(400).json({ error: 'El correo electrónico de destino no tiene un formato válido.' });
+    }
+
+    db.participantes = limpios;
+    db.correoDestino = correoLimpio;
+    if (db.participantes.length < 2) {
+      db.completado = false;
+    }
+
+    await writeDb(db);
+
+    const totalParticipantes = db.participantes.length;
+    res.json({
+      ok: true,
+      participantes: db.participantes,
+      correoDestino: db.correoDestino,
+      totalParticipantes,
+      respuestasEsperadas: totalParticipantes > 1 ? totalParticipantes - 1 : 0,
+      respuestasRecibidas: db.asignados.length,
+      completado: db.completado,
+      sorteoId: db.sorteoId
+    });
+  } catch (err) {
+    console.error('Error en /api/admin/config:', err);
+    res.status(500).json({ error: 'Error guardando la configuración.' });
+  }
+});
+
+app.post('/api/admin/reiniciar', requireAdmin, async (req, res) => {
+  try {
+    const db = await readDb();
+    db.asignados = [];
     db.completado = false;
+    db.sorteoId = `sorteo-${Date.now()}`;
+    await writeDb(db);
+
+    const totalParticipantes = db.participantes.length;
+    res.json({
+      ok: true,
+      participantes: db.participantes,
+      correoDestino: db.correoDestino,
+      totalParticipantes,
+      respuestasEsperadas: totalParticipantes > 1 ? totalParticipantes - 1 : 0,
+      respuestasRecibidas: 0,
+      completado: false,
+      sorteoId: db.sorteoId
+    });
+  } catch (err) {
+    console.error('Error en /api/admin/reiniciar:', err);
+    res.status(500).json({ error: 'Error reiniciando el sorteo.' });
   }
-
-  writeDb(db);
-
-  const totalParticipantes = db.participantes.length;
-  res.json({
-    ok: true,
-    participantes: db.participantes,
-    correoDestino: db.correoDestino,
-    totalParticipantes,
-    respuestasEsperadas: totalParticipantes > 1 ? totalParticipantes - 1 : 0,
-    respuestasRecibidas: db.asignados.length,
-    completado: db.completado,
-    sorteoId: db.sorteoId
-  });
-});
-
-app.post('/api/admin/reiniciar', requireAdmin, (req, res) => {
-  const db = readDb();
-  db.asignados = [];
-  db.completado = false;
-  db.sorteoId = `sorteo-${Date.now()}`;
-  writeDb(db);
-
-  const totalParticipantes = db.participantes.length;
-  res.json({
-    ok: true,
-    participantes: db.participantes,
-    correoDestino: db.correoDestino,
-    totalParticipantes,
-    respuestasEsperadas: totalParticipantes > 1 ? totalParticipantes - 1 : 0,
-    respuestasRecibidas: 0,
-    completado: false,
-    sorteoId: db.sorteoId
-  });
 });
 
 app.listen(PORT, () => {
